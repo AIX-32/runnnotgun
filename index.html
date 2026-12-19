@@ -84,6 +84,7 @@
                                 <button id="settingsBtn">SETTINGS</button>
                                 <button id="mp3PlayerBtn">MP3 PLAYER</button>
                                 <button id="discordBtn">DISCORD</button>
+                                <button id="studioBtn">SUB27</button>
                             </div>
 
                             <div class="section-label">Coins</div>
@@ -310,6 +311,7 @@
             <circle id="workTimerCircle" cx="50" cy="50" r="40" stroke="#fff" stroke-width="8" fill="none"
                 transform="rotate(-90 50 50)" />
         </svg>
+        <div class="work-quit-hint">Jump to quit</div>
     </div>
     <div id="inventory" class="game-ui hidden">
         <div class="inv-slot" id="slot1"><span class="key">1</span></div>
@@ -456,6 +458,21 @@
                 Billboard Figures
             </label>
             <div class="spawn-footer">Press ESC to pause & click</div>
+        </div>
+    </div>
+
+    <div id="customAlert" class="custom-alert hidden" role="dialog" aria-modal="true" aria-labelledby="customAlertTitle">
+        <div class="popup-content custom-alert-content">
+            <div class="popup-titlebar">
+                <span id="customAlertTitle">Message</span>
+                <span class="popup-close" id="customAlertClose">&times;</span>
+            </div>
+            <div class="popup-body">
+                <p id="customAlertMessage" class="custom-alert-message"></p>
+                <div class="custom-alert-actions">
+                    <button id="customAlertOk" class="win-button">OK</button>
+                </div>
+            </div>
         </div>
     </div>
 

@@ -1,11 +1,111 @@
 import * as THREE from 'three';
 
-        function loadCustomFigures() {
-            const stored = localStorage.getItem('rngCustomFigures');
-            return stored ? JSON.parse(stored) : [];
+        function showAlert(message, title = 'Message') {
+            return new Promise(resolve => {
+                const overlay = document.getElementById('customAlert');
+                const okBtn = document.getElementById('customAlertOk');
+                const closeBtn = document.getElementById('customAlertClose');
+                document.getElementById('customAlertMessage').textContent = message;
+                document.getElementById('customAlertTitle').textContent = title;
+                overlay.classList.remove('hidden');
+                const close = () => {
+                    overlay.classList.add('hidden');
+                    okBtn.removeEventListener('click', close);
+                    closeBtn.removeEventListener('click', close);
+                    overlay.removeEventListener('click', onOverlay);
+                    document.removeEventListener('keydown', onKey, true);
+                    resolve();
+                };
+                const onOverlay = e => { if (e.target === overlay) close(); };
+                const onKey = e => {
+                    if (e.key === 'Escape' || e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        close();
+                    }
+                };
+                okBtn.addEventListener('click', close);
+                closeBtn.addEventListener('click', close);
+                overlay.addEventListener('click', onOverlay);
+                document.addEventListener('keydown', onKey, true);
+                okBtn.focus();
+            });
         }
 
-        let customFigures = loadCustomFigures();
+        const FIGURE_DB_NAME = 'rngFigureDB';
+        const FIGURE_STORE_NAME = 'figures';
+        const FIGURE_RECORD_KEY = 'customFigures';
+
+        function openFigureDB() {
+            return new Promise((resolve, reject) => {
+                const req = indexedDB.open(FIGURE_DB_NAME, 1);
+                req.onupgradeneeded = () => {
+                    if (!req.result.objectStoreNames.contains(FIGURE_STORE_NAME)) {
+                        req.result.createObjectStore(FIGURE_STORE_NAME);
+                    }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+        }
+
+        function idbRequest(request) {
+            return new Promise((resolve, reject) => {
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error);
+            });
+        }
+
+        async function idbGetFigureData() {
+            const db = await openFigureDB();
+            const tx = db.transaction(FIGURE_STORE_NAME, 'readonly');
+            const result = await idbRequest(tx.objectStore(FIGURE_STORE_NAME).get(FIGURE_RECORD_KEY));
+            db.close();
+            return result;
+        }
+
+        async function idbPutFigureData(figures) {
+            const db = await openFigureDB();
+            const tx = db.transaction(FIGURE_STORE_NAME, 'readwrite');
+            await idbRequest(tx.objectStore(FIGURE_STORE_NAME).put(figures, FIGURE_RECORD_KEY));
+            db.close();
+        }
+
+        async function loadCustomFigures() {
+            try {
+                const stored = await idbGetFigureData();
+                if (Array.isArray(stored)) return stored;
+                const legacy = localStorage.getItem('rngCustomFigures');
+                if (legacy) {
+                    const figures = JSON.parse(legacy);
+                    if (Array.isArray(figures)) {
+                        await idbPutFigureData(figures);
+                        localStorage.removeItem('rngCustomFigures');
+                        return figures;
+                    }
+                }
+            } catch (e) {
+                console.warn('IndexedDB unavailable, falling back to localStorage for figures', e);
+            }
+            const fallback = localStorage.getItem('rngCustomFigures');
+            try { return fallback ? JSON.parse(fallback) : []; } catch { return []; }
+        }
+
+        function storageSetItem(key, value) {
+            try { localStorage.setItem(key, value); return true; } catch { return false; }
+        }
+
+        function compressFigureImage(img) {
+            const maxSide = 512;
+            const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+            const c = document.createElement('canvas');
+            c.width = Math.max(1, Math.round(img.width * scale));
+            c.height = Math.max(1, Math.round(img.height * scale));
+            c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+            return c.toDataURL('image/webp', 0.8);
+        }
+
+        let customFigures = await loadCustomFigures();
 
         const PS1_W = 320;
         const PS1_H = 240;
@@ -230,7 +330,7 @@ import * as THREE from 'three';
         const MAP_SIZE = 3200;
         const TERRAIN_SEGMENTS = 128;
 
-        // Mountains array removed - now using noise-based terrain
+
 
 let wallMat;
         loader.load('assets/images/otherwall.png', tex => {
@@ -268,9 +368,9 @@ let wallMat;
             scene.add(wallE);
         });
 
-        // ============================================================
-        // IMPROVED TERRAIN GENERATION - NATURAL, VARIED, NON-FAKE
-        // ============================================================
+
+
+
 
         function mulberry32(seed) {
             return function() {
@@ -994,6 +1094,7 @@ const bushGeo = new THREE.PlaneGeometry(BUSH_H * aspect, BUSH_H);
         const SLIDE_DURATION = 2;
         const SLIDE_FRICTION_BASE = 0.8;
         const SLIDE_MIN_SPEED = 3;
+        const SLIDE_CAM_DROP = 0.35;
 
         const overlay = document.getElementById('overlay');
         const playBtn = document.getElementById('playBtn');
@@ -1036,7 +1137,15 @@ const bushGeo = new THREE.PlaneGeometry(BUSH_H * aspect, BUSH_H);
             if (!isWorking && nearMachine) {
                 isWorking = true;
                 workTimer = 8;
+                workingMachine = nearMachine;
                 nearMachine.active = false;
+                velX = 0;
+                velZ = 0;
+                velY = 0;
+                isSliding = false;
+                isJumping = false;
+                jumpBuffered = false;
+                jumpBufferTimer = 0;
                 const mesh = machineMeshes.find(m => m.position.x === nearMachine.x && m.position.z === nearMachine.z);
                 if (mesh) mesh.visible = false;
             } else if (nearPuzzle && !nearPuzzle.solved) {
@@ -1118,6 +1227,7 @@ const bushGeo = new THREE.PlaneGeometry(BUSH_H * aspect, BUSH_H);
             addTouchEvents(mobLeft, function(){ moveL = true; }, function(){ moveL = false; });
             addTouchEvents(mobRight, function(){ moveR = true; }, function(){ moveR = false; });
             addTouchEvents(mobJump, function(){
+                if (isWorking) cancelWork(true);
                 if (!isJumping) {
                     doJump();
                 } else {
@@ -1576,6 +1686,8 @@ const bushGeo = new THREE.PlaneGeometry(BUSH_H * aspect, BUSH_H);
             playerPosHistory = [];
             strategistWaitTimer = 0;
             strategistState = 'chase';
+            stratVX = 0; stratVZ = 0;
+            stratLastPlayerX = null; stratLastPlayerZ = null;
             document.querySelectorAll('.game-ui').forEach(el => el.classList.remove('hidden'));
             document.getElementById('coins').textContent = 'COINS: ' + coins;
 
@@ -1651,6 +1763,8 @@ const bushGeo = new THREE.PlaneGeometry(BUSH_H * aspect, BUSH_H);
             isWorking = false;
             workTimer = 0;
             nearMachine = null;
+            workingMachine = null;
+            document.getElementById('workTimer').classList.remove('visible');
 
             bearTrapPlaced = false;
             bearTrapPos = null;
@@ -1789,7 +1903,7 @@ const bushGeo = new THREE.PlaneGeometry(BUSH_H * aspect, BUSH_H);
                 document.getElementById('recordingIndicator').classList.remove('hidden');
                 isRecording = true;
             } catch (e) {
-                alert('Recording not supported');
+                showAlert('Recording not supported');
             }
         });
 
@@ -1812,6 +1926,8 @@ const bushGeo = new THREE.PlaneGeometry(BUSH_H * aspect, BUSH_H);
             figureGazeTime = 0;
             figureSpeedVar = 0;
             figureStuckTimer = 0;
+            stratVX = 0; stratVZ = 0;
+            stratLastPlayerX = null; stratLastPlayerZ = null;
             gameStarted = false;
             inventory = [null, null, null];
             speedBoostTimer = 0;
@@ -1819,6 +1935,8 @@ const bushGeo = new THREE.PlaneGeometry(BUSH_H * aspect, BUSH_H);
             isWorking = false;
             workTimer = 0;
             nearMachine = null;
+            workingMachine = null;
+            document.getElementById('workTimer').classList.remove('visible');
             bearTrapPlaced = false;
             bearTrapPos = null;
             stopFigureSound();
@@ -2009,6 +2127,7 @@ document.addEventListener('keydown', function(e) {
             if (code === 'Digit2') { selectedSlot = 1; updateInventoryUI(); }
             if (code === 'Digit3') { selectedSlot = 2; updateInventoryUI(); }
             if (code === 'Space') {
+                if (isWorking) cancelWork(true);
                 if (locked || isMobile) {
                     setKeyActive('space', true);
                     if (isSliding) {
@@ -2017,7 +2136,7 @@ document.addEventListener('keydown', function(e) {
                         velX = slideVelX;
                         velZ = slideVelZ;
                         velY = JUMP_FORCE;
-                        camera.position.y += 0.9;
+                        camera.position.y += SLIDE_CAM_DROP;
                         jumpBuffered = false;
                         jumpBufferTimer = 0;
                     } else if (!isJumping) {
@@ -2028,7 +2147,7 @@ document.addEventListener('keydown', function(e) {
                     }
                 }
             }
-            if (code === 'KeyC' && !isSliding && !isJumping) {
+            if (code === 'KeyC' && !isSliding && !isJumping && !isWorking) {
                 if (locked || isMobile) {
                     setKeyActive('c', true);
                     var now = Date.now();
@@ -2071,7 +2190,7 @@ document.addEventListener('keydown', function(e) {
                         }
                         velX = slideVelX;
                         velZ = slideVelZ;
-                        camera.position.y -= 0.9;
+                        camera.position.y -= SLIDE_CAM_DROP;
                     }
                 }
             }
@@ -2114,6 +2233,9 @@ document.addEventListener('keydown', function(e) {
         });
 
         const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const resumeAudio = () => { if (audioCtx.state === 'suspended') audioCtx.resume(); };
+        document.addEventListener('pointerdown', resumeAudio, { once: true });
+        document.addEventListener('keydown', resumeAudio, { once: true });
 
         function playFootstep() {
             const bufLen = audioCtx.sampleRate * 0.05;
@@ -2307,6 +2429,8 @@ document.addEventListener('keydown', function(e) {
         let playerPosHistory = [];
         let strategistWaitTimer = 0;
         let strategistState = 'chase';
+        let stratVX = 0, stratVZ = 0;
+        let stratLastPlayerX = null, stratLastPlayerZ = null;
 
         const clock = new THREE.Clock();
         const dir = new THREE.Vector3();
@@ -2382,9 +2506,9 @@ document.addEventListener('keydown', function(e) {
                 for (const ch of dailyChallenges) {
                     dailyChallengeProgress[ch.id] = { progress: 0, completed: false, claimed: false };
                 }
-                localStorage.setItem(DAILY_CHALLENGES_DATE_KEY, todayKey);
-                localStorage.setItem(DAILY_CHALLENGES_KEY, JSON.stringify(dailyChallenges));
-                localStorage.setItem(DAILY_CHALLENGES_PROGRESS_KEY, JSON.stringify(dailyChallengeProgress));
+                storageSetItem(DAILY_CHALLENGES_DATE_KEY, todayKey);
+                storageSetItem(DAILY_CHALLENGES_KEY, JSON.stringify(dailyChallenges));
+                storageSetItem(DAILY_CHALLENGES_PROGRESS_KEY, JSON.stringify(dailyChallengeProgress));
             } else {
                 try {
                     dailyChallenges = JSON.parse(storedChallenges);
@@ -2405,7 +2529,7 @@ document.addEventListener('keydown', function(e) {
         }
 
         function saveDailyChallengeProgress() {
-            localStorage.setItem(DAILY_CHALLENGES_PROGRESS_KEY, JSON.stringify(dailyChallengeProgress));
+            storageSetItem(DAILY_CHALLENGES_PROGRESS_KEY, JSON.stringify(dailyChallengeProgress));
         }
 
         function renderDailyChallenges() {
@@ -2468,6 +2592,7 @@ document.addEventListener('keydown', function(e) {
         }
 
         function doJump() {
+            if (isWorking) return;
             isJumping = true;
             velY = JUMP_FORCE;
             if (landingMomentumTimer > 0) {
@@ -2486,8 +2611,14 @@ document.addEventListener('keydown', function(e) {
         loadDailyChallenges();
         renderDailyChallenges();
 
-        function saveCustomFigures(figures) {
-            localStorage.setItem('rngCustomFigures', JSON.stringify(figures));
+        async function saveCustomFigures(figures) {
+            try {
+                await idbPutFigureData(figures);
+                return true;
+            } catch (e) {
+                console.warn('Failed to save figures to IndexedDB', e);
+                return false;
+            }
         }
 
         function updateCustomFiguresList() {
@@ -2521,25 +2652,31 @@ document.addEventListener('keydown', function(e) {
             const name = nameInput.value.trim();
             const file = fileInput.files[0];
             if (!name || !file) {
-                alert('Please enter a name and upload an image');
+                showAlert('Please enter a name and upload an image');
                 return;
             }
             if (coins < 30) {
-                alert('Not enough coins (need 30)');
+                showAlert('Not enough coins (need 30)');
                 return;
             }
             const reader = new FileReader();
             reader.onload = (e) => {
                 const img = new Image();
-                img.onload = () => {
+                img.onload = async () => {
                     const aspect = img.width / img.height;
+                    const compressed = compressFigureImage(img);
+                    const prevLength = customFigures.length;
+                    customFigures.push({ name: name, image: compressed, aspect: aspect });
+                    if (!await saveCustomFigures(customFigures)) {
+                        customFigures.length = prevLength;
+                        showAlert('Could not save the figure.');
+                        return;
+                    }
                     coins -= 30;
                     saveCoins(coins);
                     document.getElementById('homeCoins').textContent = 'COINS: ' + coins;
-                    customFigures.push({ name: name, image: e.target.result, aspect: aspect });
-                    saveCustomFigures(customFigures);
                     updateCustomFiguresList();
-                    alert('Figure created! Please refresh the page to use it.');
+                    showAlert('Figure created! Please refresh the page to use it.');
                     nameInput.value = '';
                     fileInput.value = '';
                 };
@@ -2549,6 +2686,20 @@ document.addEventListener('keydown', function(e) {
         });
 
         updateCustomFiguresList();
+
+
+        if (customFigures.some(f => f.image && f.image.length > 300000)) {
+            Promise.all(customFigures.map(f => new Promise(resolve => {
+                if (!f.image || f.image.length <= 300000) return resolve();
+                const img = new Image();
+                img.onload = () => { f.image = compressFigureImage(img); resolve(); };
+                img.onerror = () => resolve();
+                img.src = f.image;
+            }))).then(async () => {
+                await saveCustomFigures(customFigures);
+                updateCustomFiguresList();
+            });
+        }
 
 
         const mp3PlayerWindow = document.getElementById('mp3PlayerWindow');
@@ -2919,6 +3070,10 @@ document.getElementById('mp3PrevBtn').addEventListener('click', () => {
             window.open('https://discord.gg/QR99DCgWys', '_blank');
         });
 
+        document.getElementById('studioBtn').addEventListener('click', () => {
+            window.open('https://aix-32.github.io/SUB27/', '_blank');
+        });
+
         settingsPopup.querySelectorAll('.popup-close').forEach(btn => {
             btn.addEventListener('click', () => {
                 settingsPopup.classList.add('hidden');
@@ -3090,6 +3245,23 @@ document.getElementById('mp3PrevBtn').addEventListener('click', () => {
         let workTimer = 0;
         let isWorking = false;
         let nearMachine = null;
+        let workingMachine = null;
+
+        function cancelWork(restoreMachine) {
+            if (!isWorking) return;
+            isWorking = false;
+            workTimer = 0;
+            const timerEl = document.getElementById('workTimer');
+            if (timerEl) timerEl.classList.remove('visible');
+            if (restoreMachine && workingMachine) {
+                workingMachine.active = true;
+                const mesh = machineMeshes.find(m => m.position.x === workingMachine.x && m.position.z === workingMachine.z);
+                if (mesh) mesh.visible = true;
+            }
+            workingMachine = null;
+            velX = 0;
+            velZ = 0;
+        }
 
         let placedItems = [];
 
@@ -3106,6 +3278,8 @@ document.getElementById('mp3PrevBtn').addEventListener('click', () => {
             figureGazeTime = 0;
             figureSpeedVar = 0;
             figureStuckTimer = 0;
+            stratVX = 0; stratVZ = 0;
+            stratLastPlayerX = null; stratLastPlayerZ = null;
             gameStarted = false;
             inventory = [null, null, null];
             speedBoostTimer = 0;
@@ -3324,6 +3498,7 @@ document.getElementById('mp3PrevBtn').addEventListener('click', () => {
                     circle.style.strokeDashoffset = 251.2 - progress;
                     if (workTimer <= 0) {
                         isWorking = false;
+                        workingMachine = null;
                         timerEl.classList.remove('visible');
                         if (!isTraining) {
                             coins += 10;
@@ -3412,7 +3587,7 @@ document.getElementById('mp3PrevBtn').addEventListener('click', () => {
                     slideTimer -= dt;
                     if (slideTimer <= 0) {
                         isSliding = false;
-                        camera.position.y += 0.9;
+                        camera.position.y += SLIDE_CAM_DROP;
                     }
                 }
 
@@ -3428,6 +3603,13 @@ document.getElementById('mp3PrevBtn').addEventListener('click', () => {
                 const wishZ = -sin * dir.x + cos * dir.z;
                 const wishLen = Math.sqrt(wishX * wishX + wishZ * wishZ);
 
+
+                if (isWorking) {
+                    velX = 0;
+                    velZ = 0;
+                    velY = 0;
+                    isSliding = false;
+                }
 
                 if (isJumping) {
                     const wx = wishLen > 0 ? wishX / wishLen : 0;
@@ -3480,7 +3662,7 @@ document.getElementById('mp3PrevBtn').addEventListener('click', () => {
                         isSliding = false;
                         velX = slideVelX;
                         velZ = slideVelZ;
-                        camera.position.y += 0.9;
+                        camera.position.y += SLIDE_CAM_DROP;
                     } else {
                         const drop = slideSpeed * slideFriction * dt;
                         const newSlideSpeed = Math.max(0, slideSpeed - drop + (slideBoost - 1) * slideSpeed);
@@ -3490,7 +3672,7 @@ document.getElementById('mp3PrevBtn').addEventListener('click', () => {
                         velZ = slideVelZ;
                         camera.position.x += slideVelX * dt;
                         camera.position.z += slideVelZ * dt;
-                        camera.position.y = getTerrainHeight(camera.position.x, camera.position.z) + BASE_Y - 0.9;
+                        camera.position.y = getTerrainHeight(camera.position.x, camera.position.z) + BASE_Y - SLIDE_CAM_DROP;
                     }
                 } else {
 
@@ -3518,7 +3700,7 @@ document.getElementById('mp3PrevBtn').addEventListener('click', () => {
                         gemStacks = 0;
                     }
 
-                    if (wishLen > 0) {
+                    if (wishLen > 0 && !isWorking) {
                         const wx = wishX / wishLen;
                         const wz = wishZ / wishLen;
 
@@ -3575,7 +3757,7 @@ document.getElementById('mp3PrevBtn').addEventListener('click', () => {
                 if (moveRight) yaw -= 2.5 * dt;
 
 
-                const isMovingOnGround = (moveF || moveB || moveL || moveR) && !isJumping && !isSliding;
+                const isMovingOnGround = (moveF || moveB || moveL || moveR) && !isJumping && !isSliding && !isWorking;
                 if (isMovingOnGround) {
                     bobTime += dt * (sprint ? 18 : 12);
                     const bobAmount = sprint ? 0.08 : 0.05;
@@ -3631,6 +3813,19 @@ document.getElementById('mp3PrevBtn').addEventListener('click', () => {
                     const toPlayer = new THREE.Vector3(camera.position.x - figPos.x, 0, camera.position.z - figPos.z);
                     const dist = toPlayer.length();
 
+
+                    if (stratLastPlayerX === null) {
+                        stratLastPlayerX = camera.position.x;
+                        stratLastPlayerZ = camera.position.z;
+                    }
+                    if (dt > 0) {
+                        const k = Math.min(1, dt * 10);
+                        stratVX += ((camera.position.x - stratLastPlayerX) / dt - stratVX) * k;
+                        stratVZ += ((camera.position.z - stratLastPlayerZ) / dt - stratVZ) * k;
+                        stratLastPlayerX = camera.position.x;
+                        stratLastPlayerZ = camera.position.z;
+                    }
+
                     if (figureHeadStartTimer > 0) {
                         figureHeadStartTimer -= dt;
                         if (figureHeadStartTimer <= 0) {
@@ -3652,63 +3847,58 @@ document.getElementById('mp3PrevBtn').addEventListener('click', () => {
                     }
 
                     if (figureActive && !figureTriggered) {
-                        let targetPos;
                         const aiType = aiTypeSelect.value;
+                        const distToPlayer = Math.hypot(camera.position.x - figPos.x, camera.position.z - figPos.z);
+                        const pVelRaw = Math.hypot(stratVX, stratVZ);
+                        const pVelScale = pVelRaw > 90 ? 90 / pVelRaw : 1;
+                        const pvx = stratVX * pVelScale, pvz = stratVZ * pVelScale;
+                        const playerMoving = pVelRaw > 2;
+                        const playerSpeed = sprint ? SPRINT_SPEED : WALK_SPEED;
+
+                        let targetPos;
+                        let currentFigureSpeed;
+                        let ambushing = false;
+
                         if (figureTargetFlare && flareActive && flarePos) {
                             targetPos = flarePos;
-                        } else if (aiType === 'strategist') {
-                            playerPosHistory.push({
-                                x: camera.position.x,
-                                z: camera.position.z,
-                                time: gameTime
-                            });
-                            if (playerPosHistory.length > 20) playerPosHistory.shift();
+                            currentFigureSpeed = FIGURE_CHASE_SPEED * 0.85 * speedIncrease;
+                        } else if (aiType !== 'strategist') {
 
-                            const distToPlayer = figPos.distanceTo(camera.position);
-
-                            if (strategistState === 'chase') {
-                                if (distToPlayer < 25 && Math.random() < 0.006) {
-                                    strategistState = 'wait';
-                                    strategistWaitTimer = 2 + Math.random() * 2;
-                                } else if (playerPosHistory.length >= 8) {
-                                    let avgVelX = 0, avgVelZ = 0;
-                                    const recent = playerPosHistory.slice(-10);
-                                    for (let i = 1; i < recent.length; i++) {
-                                        avgVelX += recent[i].x - recent[i - 1].x;
-                                        avgVelZ += recent[i].z - recent[i - 1].z;
-                                    }
-                                    avgVelX /= recent.length - 1;
-                                    avgVelZ /= recent.length - 1;
-
-                                    const predictTime = 1 + Math.random() * 1;
-                                    targetPos = new THREE.Vector3(
-                                        camera.position.x + avgVelX * predictTime,
-                                        0,
-                                        camera.position.z + avgVelZ * predictTime
-                                    );
-                                } else {
-                                    targetPos = camera.position;
-                                }
-                            } else {
-                                targetPos = figPos.clone();
-                                strategistWaitTimer -= dt;
-                                if (strategistWaitTimer <= 0 || distToPlayer > 60) {
-                                    strategistState = 'chase';
-                                }
-                            }
+                            targetPos = new THREE.Vector3(camera.position.x, 0, camera.position.z);
+                            figureSpeedVar += ((Math.random() - 0.5) * 2 - figureSpeedVar) * Math.min(1, dt * 2);
+                            currentFigureSpeed = (FIGURE_CHASE_SPEED + figureSpeedVar) * speedIncrease;
+                            if (hasHardMode()) currentFigureSpeed = Math.max(currentFigureSpeed, playerSpeed * 1.15);
                             figureTargetFlare = false;
                         } else {
-                            const playerVel = new THREE.Vector3(moveF ? 1 : (moveB ? -1 : 0), 0, moveL ? -1 : (moveR ? 1 : 0));
-                            if (playerVel.length() > 0) {
-                                playerVel.normalize().multiplyScalar(5);
-                                targetPos = new THREE.Vector3(
-                                    camera.position.x + playerVel.x,
-                                    0,
-                                    camera.position.z + playerVel.z
-                                );
+
+                            const huntSpeed = FIGURE_CHASE_SPEED * 0.72 * speedIncrease;
+                            let spd = huntSpeed;
+                            const vulnerable = isWorking || !playerMoving;
+
+                            if (vulnerable) {
+
+                                targetPos = new THREE.Vector3(camera.position.x, 0, camera.position.z);
+                                spd = FIGURE_CHASE_SPEED * 1.05 * speedIncrease;
                             } else {
-                                targetPos = camera.position;
+                                const pDirX = pvx / pVelRaw, pDirZ = pvz / pVelRaw;
+                                const relX = figPos.x - camera.position.x, relZ = figPos.z - camera.position.z;
+                                const along = relX * pDirX + relZ * pDirZ;
+                                const lateral = Math.abs(relX * pDirZ - relZ * pDirX);
+                                if (along > 0 && along < 22 && lateral < 6) {
+
+                                    targetPos = new THREE.Vector3(figPos.x, 0, figPos.z);
+                                    ambushing = true;
+                                } else {
+
+                                    let lead = Math.min(2.0, distToPlayer / Math.max(1, huntSpeed), 30 / Math.max(1, pVelRaw));
+                                    const ix = camera.position.x + pvx * lead;
+                                    const iz = camera.position.z + pvz * lead;
+                                    lead = Math.min(lead, Math.hypot(ix - figPos.x, iz - figPos.z) / Math.max(1, huntSpeed));
+                                    targetPos = new THREE.Vector3(camera.position.x + pvx * lead, 0, camera.position.z + pvz * lead);
+                                }
                             }
+                            if (hasHardMode()) spd = Math.max(spd, playerSpeed * 1.15 * (vulnerable ? 1 : 0.8));
+                            currentFigureSpeed = spd;
                             figureTargetFlare = false;
                         }
                         const toTarget = new THREE.Vector3(targetPos.x - figPos.x, 0, targetPos.z - figPos.z);
@@ -3737,18 +3927,8 @@ document.getElementById('mp3PrevBtn').addEventListener('click', () => {
                             figureStuckTimer -= dt;
                         } else if (distToTarget > 0.5) {
                             toTarget.normalize();
-                            figureSpeedVar += (Math.random() - 0.7) * 0.3;
-                            figureSpeedVar = Math.max(-5, Math.min(5, figureSpeedVar));
-                            let currentFigureSpeed = (FIGURE_CHASE_SPEED + figureSpeedVar) * speedIncrease;
-                            if (aiType === 'strategist') {
-                                currentFigureSpeed *= 0.75;
-                            }
-                            if (hasHardMode()) {
-                                const playerSpeed = sprint ? SPRINT_SPEED : WALK_SPEED;
-                                currentFigureSpeed = playerSpeed * 1.15;
-                            }
-                            if (avoidX !== 0 || avoidZ !== 0) {
-                                currentFigureSpeed *= 0.6;
+                            if (!ambushing && (avoidX !== 0 || avoidZ !== 0)) {
+                                currentFigureSpeed *= aiType === 'strategist' ? 0.8 : 0.95;
                             }
                             toTarget.x += avoidX * dt * 2;
                             toTarget.z += avoidZ * dt * 2;
@@ -3756,15 +3936,17 @@ document.getElementById('mp3PrevBtn').addEventListener('click', () => {
                             figPos.x += toTarget.x * currentFigureSpeed * dt;
                             figPos.z += toTarget.z * currentFigureSpeed * dt;
                             figPos.y = getTerrainHeight(figPos.x, figPos.z) + 2.5;
+                        }
 
-                            if (bearTrapPos && figPos.distanceTo(bearTrapPos) < 8) {
-                                figureStuckTimer = 12;
-                                bearTrapPos = null;
-                                bearTrapPlaced = false;
-                                if (bearTrapMesh) bearTrapMesh.visible = false;
-                            }
-                        } else if (figureTargetFlare && flareActive) {
-                        } else {
+                        if (figureStuckTimer <= 0 && bearTrapPos && figPos.distanceTo(bearTrapPos) < 8) {
+                            figureStuckTimer = 12;
+                            bearTrapPos = null;
+                            bearTrapPlaced = false;
+                            if (bearTrapMesh) bearTrapMesh.visible = false;
+                        }
+
+
+                        if (distToPlayer < 1.0) {
                             figureTriggered = true;
                             dead = true;
                             if (isRecording && mediaRecorder && mediaRecorder.state === 'recording') {
